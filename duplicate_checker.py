@@ -137,6 +137,14 @@ def plan_removals(groups: list[DuplicateGroup]) -> list[DuplicateGroup]:
     return planned
 
 
+def removal_rows(groups: list[DuplicateGroup]) -> list[tuple[str, Path, Path]]:
+    return [
+        (group.kind, duplicate, group.keeper)
+        for group in groups
+        for duplicate in group.duplicates
+    ]
+
+
 class DuplicateChecker:
     BG = "#f1f2ed"
     INK = "#182522"
@@ -188,34 +196,37 @@ class DuplicateChecker:
 
         main = tk.Frame(self.root, bg=self.BG, padx=20)
         main.pack(fill="both", expand=True)
-        main.columnconfigure(0, weight=1, minsize=270)
-        main.columnconfigure(1, weight=2, minsize=440)
+        main.columnconfigure(0, weight=1, minsize=720)
         main.rowconfigure(0, weight=1)
 
-        left = self._panel(main, "Duplicate groups", 0)
-        self.group_list = tk.Listbox(left, relief="flat", bg="white", fg=self.INK, font=("Segoe UI", 9), selectbackground="#dce9df", activestyle="none")
-        self.group_list.pack(fill="both", expand=True, padx=10, pady=(0, 10))
-        self.group_list.bind("<<ListboxSelect>>", self.show_group)
-
-        right = self._panel(main, "Removal preview", 1)
-        self.summary = tk.Label(right, text="No scan results", bg="white", fg=self.INK, font=("Segoe UI", 13, "bold"), anchor="w")
+        panel = self._panel(main, "Duplicate files and folders", 0)
+        self.summary = tk.Label(panel, text="No scan results", bg="white", fg=self.INK, font=("Segoe UI", 13, "bold"), anchor="w")
         self.summary.pack(fill="x", padx=12)
-        self.detail = tk.Label(right, text="Choose a group to see its keeper and proposed removals.", bg="white", fg=self.MUTED, font=("Segoe UI", 9), anchor="w", justify="left", wraplength=640)
-        self.detail.pack(fill="x", padx=12, pady=(4, 8))
-        self.table = ttk.Treeview(right, columns=("action", "path"), show="headings")
-        self.table.heading("action", text="ACTION")
-        self.table.heading("path", text="FULL PATH")
-        self.table.column("action", width=125, stretch=False)
-        self.table.column("path", width=500)
-        scroll = ttk.Scrollbar(right, orient="vertical", command=self.table.yview)
-        self.table.configure(yscrollcommand=scroll.set)
-        self.table.pack(side="left", fill="both", expand=True, padx=(10, 0), pady=(0, 10))
-        scroll.pack(side="right", fill="y", padx=(0, 10), pady=(0, 10))
+        tk.Label(panel, text="Each row will move to Recycle Bin; its matching copy is kept.", bg="white", fg=self.MUTED, font=("Segoe UI", 9), anchor="w").pack(fill="x", padx=12, pady=(4, 8))
+        table_area = tk.Frame(panel, bg="white")
+        table_area.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+        self.table = ttk.Treeview(table_area, columns=("kind", "duplicate", "keeper"), show="headings")
+        self.table.heading("kind", text="TYPE")
+        self.table.heading("duplicate", text="DUPLICATE TO MOVE")
+        self.table.heading("keeper", text="COPY TO KEEP")
+        self.table.column("kind", width=100, stretch=False)
+        self.table.column("duplicate", width=390, minwidth=220)
+        self.table.column("keeper", width=390, minwidth=220)
+        vertical = ttk.Scrollbar(table_area, orient="vertical", command=self.table.yview)
+        horizontal = ttk.Scrollbar(table_area, orient="horizontal", command=self.table.xview)
+        self.table.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
+        self.table.grid(row=0, column=0, sticky="nsew")
+        vertical.grid(row=0, column=1, sticky="ns")
+        horizontal.grid(row=1, column=0, sticky="ew")
+        table_area.rowconfigure(0, weight=1)
+        table_area.columnconfigure(0, weight=1)
 
         footer = tk.Frame(self.root, bg=self.BG, padx=20, pady=10)
         footer.pack(fill="x")
         tk.Label(footer, textvariable=self.status, bg=self.BG, fg=self.MUTED, font=("Segoe UI", 9)).pack(side="left")
-        self._button(footer, "Review all and move duplicates", self.confirm_removal).pack(side="right")
+        self.remove_button = self._button(footer, "Confirm and move to Recycle Bin", self.confirm_removal, primary=True)
+        self.remove_button.configure(state="disabled")
+        self.remove_button.pack(side="right")
         tk.Label(footer, text="Exact content  ·  Local scan  ·  Recycle Bin", bg=self.BG, fg=self.MUTED, font=("Segoe UI", 8)).pack(side="right", padx=14)
 
     def _panel(self, parent, title, column):
@@ -243,6 +254,10 @@ class DuplicateChecker:
         self.scanning = True
         self.scan_button.configure(state="disabled")
         self.path_entry.configure(state="disabled")
+        self.remove_button.configure(state="disabled")
+        self.plan = []
+        self.table.delete(*self.table.get_children())
+        self.summary.configure(text="Scanning...")
         self.progress.start(12)
         self.status.set("Scanning files and comparing folder trees...")
         threading.Thread(target=self._scan_worker, args=(path,), daemon=True).start()
@@ -266,77 +281,38 @@ class DuplicateChecker:
             return
         self.result = result
         self.plan = plan
-        self.group_list.delete(0, tk.END)
-        moves = sum(len(group.duplicates) for group in plan)
-        for group in plan:
-            self.group_list.insert(tk.END, f"{group.kind}  ·  {len(group.duplicates)} to move")
-        self.summary.configure(text=f"{result.file_count:,} files scanned  ·  {len(plan):,} groups  ·  {moves:,} removals proposed")
+        rows = removal_rows(plan)
+        for kind, duplicate, keeper in rows:
+            self.table.insert("", "end", values=(kind, str(duplicate), str(keeper)))
+        self.summary.configure(text=f"{result.file_count:,} files scanned  ·  {len(rows):,} duplicates found")
+        self.remove_button.configure(state="normal" if rows else "disabled")
         skipped = f"  ·  {result.unreadable:,} items unreadable" if result.unreadable else ""
-        self.status.set(f"Scan complete. One sorted-path copy per group will stay; nothing has been moved.{skipped}")
-        self.table.delete(*self.table.get_children())
-        self.detail.configure(text="Select a group to inspect the proposed keeper and removals.")
-
-    def show_group(self, _event=None) -> None:
-        selection = self.group_list.curselection()
-        if not selection:
-            return
-        group = self.plan[selection[0]]
-        self.table.delete(*self.table.get_children())
-        self.table.insert("", "end", values=("KEEP", str(group.keeper)))
-        for path in group.duplicates:
-            self.table.insert("", "end", values=("MOVE TO BIN", str(path)))
-        self.detail.configure(text=f"{group.kind}: exact file contents, or identical relative folder names and contents. The keeper is the first path alphabetically. Review before applying.")
+        self.status.set(f"Scan complete. Press the button to move the listed duplicates; the first path alphabetically stays.{skipped}")
 
     def confirm_removal(self) -> None:
-        removals = [(group, path) for group in self.plan for path in group.duplicates]
+        removals = removal_rows(self.plan)
         if not removals:
-            messagebox.showinfo("Nothing to remove", "No duplicate files or folders were found in the last scan.")
             return
-        dialog = tk.Toplevel(self.root)
-        dialog.title("Confirm duplicate removal")
-        dialog.transient(self.root)
-        dialog.grab_set()
-        dialog.geometry("760x540")
-        dialog.configure(bg=self.BG)
-        tk.Label(dialog, text=f"Move {len(removals)} duplicates to the Recycle Bin?", bg=self.BG, fg=self.INK, font=("Segoe UI", 15, "bold")).pack(anchor="w", padx=18, pady=(16, 4))
-        tk.Label(dialog, text="Review every keeper and removal below. Nothing is permanently deleted.", bg=self.BG, fg=self.MUTED, font=("Segoe UI", 9)).pack(anchor="w", padx=18, pady=(0, 10))
-        preview = ttk.Treeview(dialog, columns=("action", "path"), show="headings")
-        preview.heading("action", text="ACTION")
-        preview.heading("path", text="FULL PATH")
-        preview.column("action", width=115, stretch=False)
-        preview.column("path", width=580)
-        for group in self.plan:
-            preview.insert("", "end", values=("KEEP", str(group.keeper)))
-            for path in group.duplicates:
-                preview.insert("", "end", values=("MOVE TO BIN", str(path)))
-        scroll = ttk.Scrollbar(dialog, orient="vertical", command=preview.yview)
-        preview.configure(yscrollcommand=scroll.set)
-        preview.pack(side="left", fill="both", expand=True, padx=(18, 0), pady=8)
-        scroll.pack(side="left", fill="y", pady=8)
-        actions = tk.Frame(dialog, bg=self.BG)
-        actions.pack(side="bottom", fill="x", padx=18, pady=14)
-        self._button(actions, "Cancel", dialog.destroy).pack(side="right")
-        self._button(actions, "Move duplicates to Recycle Bin", lambda: self._remove(removals, dialog), primary=True).pack(side="right", padx=8)
+        self._remove(removals)
 
-    def _remove(self, removals, dialog) -> None:
+    def _remove(self, removals: list[tuple[str, Path, Path]]) -> None:
         moved = 0
         errors: list[str] = []
-        for _group, path in removals:
+        for _kind, path, _keeper in removals:
             try:
                 send2trash(str(path))
                 moved += 1
             except Exception as error:
                 errors.append(f"{path}: {error}")
-        dialog.destroy()
         self.status.set(f"Moved {moved:,} duplicate items to the Recycle Bin.")
         message = f"Moved {moved:,} duplicate items to the Recycle Bin."
         if errors:
             message += f"\n\n{len(errors)} items could not be moved:\n" + "\n".join(errors[:8])
-        messagebox.showinfo("Removal complete", message)
+            messagebox.showwarning("Some items could not be moved", message)
         self.plan = []
-        self.group_list.delete(0, tk.END)
         self.table.delete(*self.table.get_children())
-        self.summary.configure(text="Run another scan to verify the remaining files.")
+        self.remove_button.configure(state="disabled")
+        self.summary.configure(text=message.splitlines()[0])
 
 
 def main() -> None:

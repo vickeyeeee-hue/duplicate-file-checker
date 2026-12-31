@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from duplicate_checker import plan_removals, scan_tree
+from duplicate_checker import plan_removals, removal_rows, scan_tree
 
 
 class DuplicateCheckerTests(unittest.TestCase):
@@ -20,6 +20,9 @@ class DuplicateCheckerTests(unittest.TestCase):
             self.assertEqual(plan[0].kind, "File")
             self.assertEqual(plan[0].keeper.name, "one.bin")
             self.assertEqual([path.name for path in plan[0].duplicates], ["renamed.bin"])
+
+            rows = removal_rows(plan)
+            self.assertEqual(rows, [("File", root / "renamed.bin", root / "one.bin")])
 
     def test_duplicate_folders_do_not_queue_nested_files_for_removal_twice(self):
         with tempfile.TemporaryDirectory() as temporary:
