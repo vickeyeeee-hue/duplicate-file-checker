@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from duplicate_checker import plan_removals, removal_rows, scan_tree
+from duplicate_checker import copy_sources, plan_removals, removal_rows, scan_tree, verify_tree
 
 
 class DuplicateCheckerTests(unittest.TestCase):
@@ -61,6 +61,36 @@ class DuplicateCheckerTests(unittest.TestCase):
             result = scan_tree(root)
 
             self.assertFalse(any(group.kind == "Folder" for group in result.groups))
+
+    def test_copy_verifies_file_and_detects_destination_changes(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source.txt"
+            destination = root / "destination"
+            source.write_bytes(b"verified content")
+
+            results = copy_sources([source], destination)
+
+            copied = destination / "source.txt"
+            self.assertTrue(results[0]["verified"])
+            self.assertTrue(verify_tree(source, copied))
+            copied.write_bytes(b"changed at destination")
+            self.assertFalse(verify_tree(source, copied))
+
+    def test_copy_can_verify_a_folder_tree(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "pictures"
+            destination = root / "destination"
+            source.mkdir()
+            (source / "one.jpg").write_bytes(b"image one")
+            (source / "two.jpg").write_bytes(b"image two")
+
+            results = copy_sources([source], destination)
+
+            copied = destination / "pictures"
+            self.assertTrue(results[0]["verified"])
+            self.assertTrue(verify_tree(source, copied))
 
 
 if __name__ == "__main__":

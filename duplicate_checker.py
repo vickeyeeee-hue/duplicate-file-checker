@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 import threading
 import tkinter as tk
 from collections import defaultdict
@@ -145,6 +146,81 @@ def removal_rows(groups: list[DuplicateGroup]) -> list[tuple[str, Path, Path]]:
     ]
 
 
+def copy_size(path: Path) -> int:
+    if path.is_file():
+        return path.stat().st_size
+    total = 0
+    for root, names, files in os.walk(path, followlinks=False):
+        names[:] = [name for name in names if not (Path(root) / name).is_symlink()]
+        for name in files:
+            item = Path(root) / name
+            if not item.is_symlink():
+                try:
+                    total += item.stat().st_size
+                except OSError:
+                    pass
+    return total
+
+
+def verify_tree(source: Path, destination: Path) -> bool:
+    if source.is_file() and destination.is_file():
+        return _hash_file(source) == _hash_file(destination)
+    if not source.is_dir() or not destination.is_dir():
+        return False
+
+    source_files = {
+        path.relative_to(source).as_posix(): _hash_file(path)
+        for path in source.rglob("*")
+        if path.is_file() and not path.is_symlink()
+    }
+    destination_files = {
+        path.relative_to(destination).as_posix(): _hash_file(path)
+        for path in destination.rglob("*")
+        if path.is_file() and not path.is_symlink()
+    }
+    return source_files == destination_files
+
+
+def copy_sources(sources: list[Path], destination: Path, progress=None) -> list[dict]:
+    destination.mkdir(parents=True, exist_ok=True)
+    required = sum(copy_size(source) for source in sources)
+    free = shutil.disk_usage(destination).free
+    if required > free:
+        raise OSError(f"Not enough space on {destination.drive or destination}. Required {required:,} bytes; available {free:,} bytes.")
+
+    results = []
+    processed = 0
+    for source in sources:
+        source = source.resolve(strict=True)
+        target = destination / source.name
+        try:
+            if source.is_dir():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(source, target, copy_function=shutil.copy2, dirs_exist_ok=True)
+                verified = verify_tree(source, target)
+                results.append({"source": source, "destination": target, "verified": verified, "action": "Copied folder"})
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if target.exists() and target.is_file():
+                    if _hash_file(source) == _hash_file(target):
+                        verified = verify_tree(source, target)
+                        results.append({"source": source, "destination": target, "verified": verified, "action": "Already identical"})
+                    else:
+                        shutil.copy2(source, target)
+                        verified = verify_tree(source, target)
+                        results.append({"source": source, "destination": target, "verified": verified, "action": "Overwritten"})
+                else:
+                    shutil.copy2(source, target)
+                    verified = verify_tree(source, target)
+                    results.append({"source": source, "destination": target, "verified": verified, "action": "Copied"})
+        except Exception as error:
+            results.append({"source": source, "destination": target, "verified": False, "action": f"Failed: {error}"})
+        processed += 1
+        if progress:
+            progress(processed, len(sources))
+    return results
+
+
 class DuplicateChecker:
     BG = "#f1f2ed"
     INK = "#182522"
@@ -163,6 +239,9 @@ class DuplicateChecker:
         self.result: ScanResult | None = None
         self.plan: list[DuplicateGroup] = []
         self.scanning = False
+        self.copy_sources: list[Path] = []
+        self.copy_destination = tk.StringVar()
+        self.verified_sources: list[Path] = []
         self._build()
 
     def _button(self, parent, text, command, primary=False):
@@ -193,6 +272,31 @@ class DuplicateChecker:
         self.scan_button.pack(side="left")
         self.progress = ttk.Progressbar(controls, mode="indeterminate")
         self.progress.pack(fill="x", pady=(2, 0))
+
+        copy_panel = tk.Frame(self.root, bg=self.PANEL if hasattr(self, "PANEL") else "#ffffff", padx=20, pady=10)
+        copy_panel.pack(fill="x", padx=20, pady=(0, 8))
+        tk.Label(copy_panel, text="COPY / FREE C:", bg="#ffffff", fg=self.MUTED, font=("Segoe UI", 9, "bold")).pack(anchor="w")
+        source_row = tk.Frame(copy_panel, bg="#ffffff")
+        source_row.pack(fill="x", pady=(6, 4))
+        self._button(source_row, "Add source folder", self.add_copy_folder).pack(side="left")
+        self._button(source_row, "Add source files", self.add_copy_files).pack(side="left", padx=8)
+        self._button(source_row, "Clear sources", self.clear_copy_sources).pack(side="left")
+        tk.Label(source_row, text="Destination", bg="#ffffff", fg=self.MUTED, font=("Segoe UI", 9, "bold")).pack(side="left", padx=(16, 6))
+        self.copy_destination_entry = ttk.Entry(source_row, textvariable=self.copy_destination)
+        self.copy_destination_entry.pack(side="left", fill="x", expand=True)
+        self._button(source_row, "Browse destination", self.browse_copy_destination).pack(side="left", padx=8)
+
+        copy_table_row = tk.Frame(copy_panel, bg="#ffffff")
+        copy_table_row.pack(fill="both", expand=True)
+        self.copy_source_list = tk.Listbox(copy_table_row, height=3, relief="flat", bg="#ffffff", fg=self.INK, font=("Segoe UI", 9), activestyle="none")
+        self.copy_source_list.pack(side="left", fill="both", expand=True)
+        copy_buttons = tk.Frame(copy_table_row, bg="#ffffff")
+        copy_buttons.pack(side="right", padx=(10, 0))
+        self.copy_button = self._button(copy_buttons, "Copy and verify", self.copy_and_verify, primary=True)
+        self.copy_button.pack(fill="x", pady=(0, 6))
+        self.move_verified_button = self._button(copy_buttons, "Move verified sources to Recycle Bin", self.move_verified_sources)
+        self.move_verified_button.configure(state="disabled")
+        self.move_verified_button.pack(fill="x")
 
         main = tk.Frame(self.root, bg=self.BG, padx=20)
         main.pack(fill="both", expand=True)
@@ -239,6 +343,99 @@ class DuplicateChecker:
         path = filedialog.askdirectory(title="Choose a folder to scan")
         if path:
             self.path_value.set(path)
+
+    def add_copy_folder(self) -> None:
+        path = filedialog.askdirectory(title="Choose a source folder")
+        if path:
+            self._add_copy_source(Path(path))
+
+    def add_copy_files(self) -> None:
+        paths = filedialog.askopenfilenames(title="Choose source files")
+        for path in paths:
+            self._add_copy_source(Path(path))
+
+    def _add_copy_source(self, path: Path) -> None:
+        path = path.resolve()
+        if path not in self.copy_sources:
+            self.copy_sources.append(path)
+            self.copy_source_list.insert(tk.END, str(path))
+        self.move_verified_button.configure(state="disabled")
+        self.verified_sources = []
+
+    def clear_copy_sources(self) -> None:
+        self.copy_sources.clear()
+        self.copy_source_list.delete(0, tk.END)
+        self.move_verified_button.configure(state="disabled")
+        self.verified_sources = []
+
+    def browse_copy_destination(self) -> None:
+        path = filedialog.askdirectory(title="Choose destination folder")
+        if path:
+            self.copy_destination.set(path)
+
+    def copy_and_verify(self) -> None:
+        if not self.copy_sources:
+            messagebox.showinfo("Choose sources", "Add at least one source folder or file.")
+            return
+        raw_destination = self.copy_destination.get().strip().strip('"')
+        if not raw_destination:
+            messagebox.showinfo("Choose destination", "Select or paste a destination folder.")
+            return
+        destination = Path(raw_destination).expanduser()
+        if destination.resolve() == Path(destination.anchor):
+            messagebox.showerror("Invalid destination", "Choose a destination folder, not a drive root.")
+            return
+        self.copy_button.configure(state="disabled")
+        self.move_verified_button.configure(state="disabled")
+        threading.Thread(target=self._copy_worker, args=(list(self.copy_sources), destination), daemon=True).start()
+
+    def _copy_worker(self, sources: list[Path], destination: Path) -> None:
+        try:
+            results = copy_sources(sources, destination, lambda done, total: self.root.after(0, self.status.set, f"Copying and verifying: {done:,} of {total:,} sources..."))
+            self.root.after(0, self._copy_finished, results)
+        except Exception as error:
+            self.root.after(0, self._copy_finished, [{"source": source, "destination": destination, "verified": False, "action": f"Failed: {error}"} for source in sources])
+
+    def _copy_finished(self, results: list[dict]) -> None:
+        self.copy_button.configure(state="normal")
+        verified_count = sum(bool(result["verified"]) for result in results)
+        self.verified_sources = [result["source"] for result in results if result["verified"]]
+        self.move_verified_button.configure(state="normal" if self.verified_sources else "disabled")
+        lines = [
+            f"{result['action']}  |  {result['source']}  ->  {result['destination']}  |  {'VERIFIED' if result['verified'] else 'NOT VERIFIED'}"
+            for result in results
+        ]
+        self.status.set(f"Copy complete: {verified_count:,} of {len(results):,} sources verified. Moving is still disabled until you confirm below." if verified_count else "Copy finished. No sources passed verification; nothing will be moved.")
+        messagebox.showinfo("Copy and verification complete", "\n".join(lines))
+
+    def move_verified_sources(self) -> None:
+        if not self.verified_sources:
+            return
+        ordered = sorted(set(self.verified_sources), key=lambda path: (len(path.parts), str(path).casefold()))
+        removals: list[Path] = []
+        for source in ordered:
+            if not any(source == parent or parent in source.parents for parent in removals):
+                removals.append(source)
+        message = "Move these verified sources to the Recycle Bin?\n\n" + "\n".join(str(path) for path in removals)
+        if not messagebox.askyesno("Confirm source cleanup", message):
+            return
+        errors: list[str] = []
+        moved = 0
+        for source in removals:
+            try:
+                send2trash(str(source))
+                moved += 1
+            except Exception as error:
+                errors.append(f"{source}: {error}")
+        self.move_verified_button.configure(state="disabled")
+        self.verified_sources = []
+        summary = f"Moved {moved:,} verified source items to the Recycle Bin."
+        if errors:
+            summary += "\n" + "\n".join(errors[:8])
+            messagebox.showwarning("Some sources could not be moved", summary)
+        else:
+            messagebox.showinfo("Sources moved", summary)
+        self.status.set(summary)
 
     def start_scan(self) -> None:
         if self.scanning:

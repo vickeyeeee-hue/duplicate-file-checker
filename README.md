@@ -22,6 +22,10 @@ After installation, open **Duplicate Checker** from the Windows Start menu or De
 
 Paste a folder path or choose **Browse**. The scan includes subfolders and hashes every readable file in chunks, including large files. It does not follow symbolic links or upload data. File contents and relative names determine matches; modification times are ignored.
 
+## Copy / free C:
+
+Use **Add source folder** or **Add source files** to choose items already on C:, enter or browse to a destination folder on another drive, and press **Copy and verify**. The app checks available disk space and verifies copied files or folder trees using SHA-256. If verification succeeds, **Move verified sources to Recycle Bin** becomes available. This cleanup step is separate and requires confirmation; sources that fail verification are never moved.
+
 ## Test
 
 ```powershell
