@@ -12,6 +12,14 @@ py -m venv .venv
 .\.venv\Scripts\python.exe duplicate_checker.py
 ```
 
+To install Desktop and Start menu shortcuts, run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install_windows_shortcuts.ps1
+```
+
+After installation, open **Duplicate Checker** from the Windows Start menu or Desktop.
+
 Paste a folder path or choose **Browse**. The scan includes subfolders and hashes every readable file in chunks, including large files. It does not follow symbolic links or upload data. File contents and relative names determine matches; modification times are ignored.
 
 ## Test
