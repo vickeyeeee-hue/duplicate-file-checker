@@ -241,6 +241,7 @@ class DuplicateChecker:
         self.scanning = False
         self.copy_sources: list[Path] = []
         self.copy_destination = tk.StringVar()
+        self.destination_choices: list[str] = []
         self.verified_sources: list[Path] = []
         self._build()
 
@@ -282,7 +283,8 @@ class DuplicateChecker:
         self._button(source_row, "Add source files", self.add_copy_files).pack(side="left", padx=8)
         self._button(source_row, "Clear sources", self.clear_copy_sources).pack(side="left")
         tk.Label(source_row, text="Destination", bg="#ffffff", fg=self.MUTED, font=("Segoe UI", 9, "bold")).pack(side="left", padx=(16, 6))
-        self.copy_destination_entry = ttk.Entry(source_row, textvariable=self.copy_destination)
+        self.destination_choices = self._destination_choices()
+        self.copy_destination_entry = ttk.Combobox(source_row, textvariable=self.copy_destination, values=self.destination_choices)
         self.copy_destination_entry.pack(side="left", fill="x", expand=True)
         self._button(source_row, "Browse destination", self.browse_copy_destination).pack(side="left", padx=8)
 
@@ -368,10 +370,27 @@ class DuplicateChecker:
         self.move_verified_button.configure(state="disabled")
         self.verified_sources = []
 
+    def _destination_choices(self) -> list[str]:
+        choices: list[str] = []
+        for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+            drive = Path(f"{letter}:\\")
+            if drive.exists():
+                choices.append(str(drive))
+
+        profile = Path.home()
+        for name in ("OneDrive", "Desktop", "Documents", "Downloads", "Pictures", "Videos"):
+            path = profile / name
+            if path.is_dir():
+                choices.append(str(path))
+        return list(dict.fromkeys(choices))
+
     def browse_copy_destination(self) -> None:
         path = filedialog.askdirectory(title="Choose destination folder")
         if path:
             self.copy_destination.set(path)
+            if path not in self.destination_choices:
+                self.destination_choices.append(path)
+                self.copy_destination_entry.configure(values=self.destination_choices)
 
     def copy_and_verify(self) -> None:
         if not self.copy_sources:
